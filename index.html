@@ -619,6 +619,7 @@ function showResult() {
 }
 
 function explainFailure(status, message, invalidReply) {
+  if (status === 524 || status === 504) return `Сервис не успел подтвердить отправку (ошибка ${status}). Письмо могло уйти. Повторная отправка может создать копию.`;
   if (status === 429) return 'Слишком много запросов. Подожди несколько минут и повтори отправку.';
   if (status >= 500) return `Сервис FormSubmit временно недоступен (ошибка ${status}). Попробуй позже.`;
   if (/activat|actived|confirm (your |the )?(form|email)/i.test(message)) {
@@ -652,10 +653,19 @@ async function sendAnswers() {
   });
 
   const controller = new AbortController();
-  const slow = setTimeout(() => {
-    progressNote.textContent = 'Сервис пока не ответил. Ждём до 30 секунд. Повторно нажимать кнопку не нужно.';
-  }, 5000);
-  const timeout = setTimeout(() => controller.abort(), 30000);
+  const limit = 135;
+  const start = Date.now();
+  const countdown = setInterval(() => {
+    const elapsed = Math.floor((Date.now() - start) / 1000);
+    const left = Math.max(0, limit - elapsed);
+    const time = Math.floor(left / 60) + ':' + String(left % 60).padStart(2, '0');
+    next.querySelector('span').textContent = 'Ждём ответ · ' + time;
+    if (elapsed >= 5) {
+      const message = 'Сервис отвечает медленно. Когда он подтвердит отправку, здесь появится результат. Не закрывай страницу.';
+      if (progressNote.textContent !== message) progressNote.textContent = message;
+    }
+  }, 1000);
+  const timeout = setTimeout(() => controller.abort(), limit * 1000);
   try {
     const response = await fetch(endpoint, {
       method: 'POST',
@@ -674,15 +684,15 @@ async function sendAnswers() {
     showResult();
   } catch {
     if (controller.signal.aborted) {
-      error.textContent = 'За 30 секунд подтверждение не пришло. Неизвестно, дошли ли ответы. Повторная отправка может создать копию.';
+      error.textContent = 'За 2 минуты 15 секунд подтверждение не пришло. Письмо могло уйти. Повторная отправка может создать копию.';
     } else if (!navigator.onLine) {
       error.textContent = 'Браузер сейчас без интернета. Восстанови соединение и повтори отправку.';
     } else {
-      error.textContent = 'Браузер не получил ответ от FormSubmit. Возможно, сервис недоступен или запрос заблокирован.';
+      error.textContent = 'Браузер не получил ответ от FormSubmit. Письмо могло уйти. Повторная отправка может создать копию.';
     }
   } finally {
     clearTimeout(timeout);
-    clearTimeout(slow);
+    clearInterval(countdown);
     progressNote.textContent = '';
     sending = false;
     if (!sent) {
