@@ -530,6 +530,23 @@ if (checking) {
 }
 let sending = false;
 let sent = false;
+const draftKey = 'hp-quiz:pending:' + location.pathname;
+
+// Keep only an unconfirmed submission in this tab. Never send it on reload.
+function restoreDraft() {
+  if (checking || localPreview) return;
+  try {
+    const draft = JSON.parse(sessionStorage.getItem(draftKey));
+    if (!Array.isArray(draft) || draft.length !== questions.length) return;
+    const valid = questions.every((q, i) => q.options
+      ? q.options.includes(draft[i])
+      : typeof draft[i] === 'string' && draft[i].trim() && draft[i].length <= color.maxLength);
+    if (!valid) return;
+    answers.splice(0, answers.length, ...draft);
+    step = questions.length - 1;
+    progressNote.textContent = 'Ответы восстановлены. Предыдущая отправка не подтверждена. Повторная отправка может создать копию.';
+  } catch { /* This browser may have disabled tab storage. */ }
+}
 
 function makeOption(question, value, index) {
   const label = document.createElement('label');
@@ -603,6 +620,7 @@ color.addEventListener('input', () => {
 });
 back.addEventListener('click', () => {
   if (sending || sent || step === 0) return;
+  progressNote.textContent = '';
   step--;
   render();
 });
@@ -621,7 +639,7 @@ function showResult() {
 function explainFailure(status, message, invalidReply) {
   if (status === 524 || status === 504) return `Сервис не успел подтвердить отправку (ошибка ${status}). Письмо могло уйти. Повторная отправка может создать копию.`;
   if (status === 429) return 'Слишком много запросов. Подожди несколько минут и повтори отправку.';
-  if (status >= 500) return `Сервис FormSubmit временно недоступен (ошибка ${status}). Попробуй позже.`;
+  if (status >= 500) return `Почтовый сервис не подтвердил отправку (ошибка ${status}). Подожди несколько минут. Повторная отправка может создать копию.`;
   if (/activat|actived|confirm (your |the )?(form|email)/i.test(message)) {
     return 'Форма ещё не активирована. Для активации нужно открыть письмо от FormSubmit и нажать «Activate Form». После этого повтори отправку.';
   }
@@ -643,13 +661,14 @@ async function sendAnswers() {
   error.textContent = '';
   progressNote.textContent = 'Ждём подтверждения от FormSubmit. Оставь страницу открытой.';
 
-  const payload = new FormData();
-  payload.append('_subject', (checking ? 'Проверка — ' : '') + 'Ответы на тест «Кто ты из мира Гарри Поттера?»');
-  payload.append('_template', 'table');
-  payload.append('_captcha', 'false');
-  payload.append('_url', location.origin + location.pathname);
-  questions.forEach(({ text }, i) => {
-    payload.append(`${i + 1}. ${text}`, answers[i]);
+  if (!checking) {
+    try { sessionStorage.setItem(draftKey, JSON.stringify(answers)); } catch { /* Keep in memory. */ }
+  }
+  const payload = new URLSearchParams({
+    name: checking ? 'Проверка' : 'Кто ты из мира Гарри Поттера?',
+    message: questions.map(({text}, i) => `${i + 1}. ${text} — ${answers[i]}`).join('\n\n'),
+    _subject: (checking ? 'Проверка — ' : '') + 'Ответы на тест «Кто ты из мира Гарри Поттера?»',
+    _captcha: 'false'
   });
 
   const controller = new AbortController();
@@ -681,6 +700,9 @@ async function sendAnswers() {
       return;
     }
     sent = true;
+    if (!checking) {
+      try { sessionStorage.removeItem(draftKey); } catch { /* No tab storage. */ }
+    }
     showResult();
   } catch {
     if (controller.signal.aborted) {
@@ -725,6 +747,7 @@ quiz.addEventListener('submit', event => {
   sendAnswers();
 });
 
+restoreDraft();
 render(false);
 
 </script>
