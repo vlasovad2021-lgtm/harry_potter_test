@@ -276,7 +276,9 @@ button svg { width: 26px; height: 18px; }
   gap: 10px;
 }
 #back svg { transform: scaleX(-1); width: 21px; }
-.final-step .actions { gap: 20px; flex-wrap: wrap; }
+.final-step .actions { gap: 16px; flex-direction: column; }
+.final-step #back { height: 32px; }
+.final-step #next { width: min(100%, 465px); }
 .final-step #back { position: static; }
 .final-step #next { text-wrap: balance; height: auto; min-height: 54px; padding: 13px 21px; }
 button:disabled { cursor: wait; filter: saturate(.4); }
@@ -313,12 +315,15 @@ button:focus-visible, .choice:has(:focus-visible), #color:focus-visible {
   font-size: 21px;
 }
 #color::placeholder { color: #bbc6d6; }
-#error {
+#progress-note:empty { display: none; }
+#progress-note, #error {
   margin: 18px auto 0;
   font: 15px/1.5 "Segoe UI", Arial, sans-serif;
   text-wrap: balance;
   color: #ffbdac;
 }
+#progress-note { color: var(--gold); }
+#progress-note, #error { white-space: pre-line; overflow-wrap: anywhere; }
 #result { padding: 28px 0; }
 #result h2 { font-size: clamp(25px, 4vw, 36px); }
 #result strong { margin-top: 16px; font-size: clamp(35px, 5vw, 53px); }
@@ -466,6 +471,7 @@ button:focus-visible, .choice:has(:focus-visible), #color:focus-visible {
           <button type="button" id="back" hidden><svg aria-hidden="true"><use href="#arrow"/></svg>Назад</button>
           <button type="submit" id="next"><span>Далее</span><svg aria-hidden="true"><use href="#arrow"/></svg></button>
         </div>
+        <p role="status" id="progress-note" aria-live="polite"></p>
         <p role="alert" id="error"></p>
       </form>
       <div id="result" hidden>
@@ -479,7 +485,8 @@ button:focus-visible, .choice:has(:focus-visible), #color:focus-visible {
 
 const endpoint = 'https://formsubmit.co/ajax/vlasova.d.2021@gmail.com';
 const localPreview = location.protocol === 'file:';
-const finishLabel = localPreview ? 'Проверить результат' : 'Отправить ответы и узнать результат';
+const checking = !localPreview && location.hash === '#check';
+const finishLabel = checking ? 'Отправить пробные ответы' : localPreview ? 'Проверить результат' : 'Отправить ответы и узнать результат';
 const questions = [
   { text: 'Море или горы?', options: ['Море', 'Горы'], sheet: 'horizons', row: 0 },
   { text: 'Яркие цвета или спокойные оттенки?', options: ['Яркие цвета', 'Спокойные оттенки'], sheet: 'horizons', row: 1 },
@@ -513,9 +520,14 @@ const color = document.querySelector('#color');
 const next = document.querySelector('#next');
 const back = document.querySelector('#back');
 const error = document.querySelector('#error');
+const progressNote = document.querySelector('#progress-note');
 const result = document.querySelector('#result');
 const answers = Array(questions.length).fill('');
 let step = 0;
+if (checking) {
+  step = questions.length - 1;
+  questions.forEach((q,i) => { answers[i] = q.options?.[0] || 'Проверка'; });
+}
 let sending = false;
 let sent = false;
 
@@ -566,6 +578,13 @@ function render(focus = true) {
   next.querySelector('span').textContent = last ? finishLabel : 'Далее';
   next.querySelector('svg').toggleAttribute('hidden', last);
   quiz.classList.toggle('final-step', last);
+  if (checking) {
+    counter.textContent = 'Проверка отправки';
+    progress.hidden = true;
+    heading.textContent = 'Отправить пробное письмо через FormSubmit?';
+    color.hidden = color.disabled = back.hidden = true;
+    progressNote.textContent = 'В письме будут примеры ответов с пометкой «Проверка». При первом запуске может прийти письмо для активации формы.';
+  }
   error.textContent = '';
   quiz.hidden = false;
   if (focus) {
@@ -591,48 +610,86 @@ back.addEventListener('click', () => {
 function showResult() {
   quiz.hidden = true;
   result.hidden = false;
+  if (checking) {
+    const note = document.createElement('p');
+    note.textContent = 'FormSubmit принял пробные ответы. Проверь почту и папку «Спам».';
+    result.append(note);
+  }
   result.querySelector('h2').focus();
+}
+
+function explainFailure(status, message, invalidReply) {
+  if (status === 429) return 'Слишком много запросов. Подожди несколько минут и повтори отправку.';
+  if (status >= 500) return `Сервис FormSubmit временно недоступен (ошибка ${status}). Попробуй позже.`;
+  if (/activat|actived|confirm (your |the )?(form|email)/i.test(message)) {
+    return 'Форма ещё не активирована. Для активации нужно открыть письмо от FormSubmit и нажать «Activate Form». После этого повтори отправку.';
+  }
+  if (/web server|html files|referer|referrer/i.test(message)) {
+    return 'FormSubmit не распознал адрес сайта. Открой ссылку на тест в обычном браузере и попробуй снова.';
+  }
+  if (status === 403 || /captcha|spam|blocked/i.test(message)) {
+    return 'FormSubmit заблокировал запрос. Подожди несколько минут и попробуй снова.';
+  }
+  if (status >= 400) return `FormSubmit отклонил запрос (ошибка ${status}). Сообщи об этом автору теста.`;
+  if (invalidReply) return 'В ответе FormSubmit нет подтверждения. Неизвестно, получил ли сервис ответы.';
+  return 'FormSubmit отклонил ответы без уточнения причины. Сообщи об этом автору теста.';
 }
 
 async function sendAnswers() {
   sending = true;
   next.disabled = back.disabled = color.disabled = true;
   next.querySelector('span').textContent = 'Отправляем…';
-  quiz.setAttribute('aria-busy', 'true');
   error.textContent = '';
+  progressNote.textContent = 'Ждём подтверждения от FormSubmit. Оставь страницу открытой.';
 
-  const payload = {
-    _subject: 'Ответы на тест «Кто ты из мира Гарри Поттера?»',
-    _template: 'table',
-    _captcha: 'false'
-  };
+  const payload = new FormData();
+  payload.append('_subject', (checking ? 'Проверка — ' : '') + 'Ответы на тест «Кто ты из мира Гарри Поттера?»');
+  payload.append('_template', 'table');
+  payload.append('_captcha', 'false');
+  payload.append('_url', location.origin + location.pathname);
   questions.forEach(({ text }, i) => {
-    payload[`${i + 1}. ${text}`] = answers[i];
+    payload.append(`${i + 1}. ${text}`, answers[i]);
   });
 
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 25000);
+  const slow = setTimeout(() => {
+    progressNote.textContent = 'Сервис пока не ответил. Ждём до 30 секунд. Повторно нажимать кнопку не нужно.';
+  }, 5000);
+  const timeout = setTimeout(() => controller.abort(), 30000);
   try {
     const response = await fetch(endpoint, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify(payload),
+      headers: { Accept: 'application/json' },
+      body: payload,
       signal: controller.signal
     });
-    if (!response.ok) throw new Error('HTTP ' + response.status);
-    const data = await response.json();
-    if (data.success !== true && data.success !== 'true') throw new Error('FormSubmit');
+    const body = await response.text();
+    let data;
+    try { data = JSON.parse(body); } catch { data = null; }
+    if (!response.ok || (data?.success !== true && data?.success !== 'true')) {
+      error.textContent = explainFailure(response.status, String(data?.message || ''), !data);
+      return;
+    }
     sent = true;
     showResult();
   } catch {
-    error.textContent = 'Не удалось подтвердить отправку. Проверь подключение к интернету и попробуй ещё раз.';
+    if (controller.signal.aborted) {
+      error.textContent = 'За 30 секунд подтверждение не пришло. Неизвестно, дошли ли ответы. Повторная отправка может создать копию.';
+    } else if (!navigator.onLine) {
+      error.textContent = 'Браузер сейчас без интернета. Восстанови соединение и повтори отправку.';
+    } else {
+      error.textContent = 'Браузер не получил ответ от FormSubmit. Возможно, сервис недоступен или запрос заблокирован.';
+    }
   } finally {
     clearTimeout(timeout);
+    clearTimeout(slow);
+    progressNote.textContent = '';
     sending = false;
-    quiz.removeAttribute('aria-busy');
     if (!sent) {
       next.disabled = back.disabled = color.disabled = false;
-      next.querySelector('span').textContent = finishLabel;
+      next.querySelector('span').textContent = 'Повторить отправку';
+      error.textContent += '\nОтветы остались на этой странице.';
+      error.scrollIntoView({block: 'nearest'});
     }
   }
 }
